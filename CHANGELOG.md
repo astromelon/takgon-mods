@@ -5,7 +5,11 @@
 
 ## [Unreleased]
 
+### Added
+- M4: Next-steps 생성 fork와 band 할 일 표시를 켜고 끄는 `/tk-next [on|off]` 명령을 추가했다(전역 `g/m4/next`, 기본 켜짐; PR 배지·코치·M7 인수인계는 영향 없음).
+
 ### Changed
+- M4: band에서 할 일 텍스트를 눌러 제출하면(drop·거부되지 않으면) 해당 할 일을 완료(`isDone: true`)로 표시해 저장하고, 만든 지 24시간이 지난 미완료 할 일은 복원·저장·fork 프롬프트 시 정리한다(완료 항목은 유지; 근거: 2026-12-02 로컬 store 72개 프로젝트 944개 중 완료 0개).
 - `tools/e2e`: `handoff` 시나리오의 저장 toast 판정을 화면 문자열 대신 debug 로그(`$.ui.toast`)로 바꿔, toast 상자 줄바꿈 때문에 toast가 떴는데도 실패하던 오탐을 없앴다.
 - 문서: Claude Pro 개인 계정에서는 엔진 제약 1번(`classic.*` bypass)이 생기지 않는다는 실측(2026-11-18, 로컬 2.1.327, 1회)을 `docs/engine-constraints.md`·`tools/e2e/README.md`에 적었다. `probe_classic`은 Team·Enterprise 로그인에서 돌린다.
 

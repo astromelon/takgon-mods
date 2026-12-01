@@ -3,6 +3,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 
 import type { GateView } from '../types'
 import { globalKey, projectId } from '../src/shared/keys'
+import { TASK_MAX_AGE_MS } from '../src/shared/tasks'
 import { fit } from '../src/shared/text'
 import {
   GATE_COMMAND_MAX,
@@ -113,7 +114,7 @@ const PANE = {
 } as const
 
 /** 엔진 자리: 세션 시작, 루트, pane 열기·닫기, toast 기록, 측정 응답. */
-const engine = (on: On, toasts: string[] = [], opened: string[] = []): void => {
+const engine = (on: On, toasts: string[] = [], opened: string[] = [], now = 0): void => {
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('session.root', () => ({ value: 'C:/proj' }))
   on('command.register', ($, e) => ({ value: { command: e.name } }))
@@ -132,7 +133,7 @@ const engine = (on: On, toasts: string[] = [], opened: string[] = []): void => {
   })
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200_000 }, rateLimits: [] } }))
   on('session.measure', ($, e) => ({ changed: e.changed }))
-  mock.clock(on)
+  mock.clock(on, { now })
 }
 
 const run = (command: string, args = '') => ({
@@ -282,6 +283,43 @@ describe('M6 명령·패널', () => {
     expect((await ui.find({ key: 'task-t1' }))?.text).toContain('[ ]')
     await ui.press({ key: 'task-t1' })
     expect((await ui.find({ key: 'task-t1' }))?.text).toContain('[x]')
+  })
+
+  test('Tasks 탭은 24시간 지난 미완료 할 일을 숨기고(store 미수정), 완료·최근 항목은 표시한다', HOOK_TIMEOUT, async ($, on) => {
+    const now = 2 * TASK_MAX_AGE_MS
+    const sets: Array<{ key: string; value: unknown }> = []
+    engine(on, [], [], now)
+    const tasksKey = `p/${PID}/m4/tasks`
+    const data = new Map<string, unknown>([
+      [
+        tasksKey,
+        [
+          { id: 'staleOpen', text: '오래된 미완료', kind: 'checkbox', isDone: false, createdAt: now - TASK_MAX_AGE_MS - 1 },
+          { id: 'staleDone', text: '오래된 완료', kind: 'checkbox', isDone: true, createdAt: 1 },
+          { id: 'freshOpen', text: '최근 할 일', kind: 'checkbox', isDone: false, createdAt: now - 1000 },
+        ],
+      ],
+    ])
+    on('store.get', ($, e) => ({ value: data.get(e.key) }))
+    on('store.set', ($, e) => {
+      sets.push({ key: e.key, value: e.value })
+      data.set(e.key, e.value)
+      return { value: undefined }
+    })
+    on('store.delete', ($, e) => {
+      data.delete(e.key)
+      return { value: undefined }
+    })
+    on('store.keys', () => ({ value: [...data.keys()] }))
+    await $.session.start(START)
+
+    expect(sets.filter(one => one.key === tasksKey)).toHaveLength(0)
+
+    const ui = await $.ui.mount({ plugin: 'takgon-mods', surface: 'terminal', component: 'Pane', props: PANE, requestId: 'takgon-panel' })
+    await ui.press({ key: 'tab-tasks' })
+    expect(await ui.find({ key: 'task-staleOpen' })).toBeUndefined()
+    expect(await ui.find({ key: 'task-staleDone' })).toBeDefined()
+    expect(await ui.find({ key: 'task-freshOpen' })).toBeDefined()
   })
 
   test('agent.spawn으로 시작을, $.agent.list()로 완료·실패를 Agents 탭에 기록한다', HOOK_TIMEOUT, async ($, on) => {

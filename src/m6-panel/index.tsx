@@ -17,7 +17,7 @@ import { t, toLang } from '../shared/i18n'
 import { globalKey, projectId, projectKey } from '../shared/keys'
 import { commandsKey, markNotified, refusalReason, registerCause, toCommandMap, toPercent } from '../shared/settings'
 import { ALL_ON } from '../shared/state'
-import { toTasks, toggleTask } from '../shared/tasks'
+import { pruneStaleTasks, toTasks, toggleTask } from '../shared/tasks'
 import { fit } from '../shared/text'
 import {
   GATE_RECORDS_MAX,
@@ -217,11 +217,22 @@ const checkSync = async ($: EngineInterface): Promise<void> => {
   }
 }
 
+/** 시계를 안전하게 읽는다. 실패하면 undefined(호출부는 정리를 건너뛴다). */
+const safeNow = async ($: EngineInterface): Promise<number | undefined> => {
+  try {
+    return await $.clock.now()
+  } catch {
+    return undefined
+  }
+}
+
 /** 핀·할 일을 store에서 다시 읽는다. 에이전트·사용량은 세션 범위라 복원하지 않는다. */
 const restore = async ($: EngineInterface): Promise<void> => {
   const pid = await pidOf($)
   const pins = toPins(await $.store.get(pinsKey(pid)))
-  const tasks = toTasks(await $.store.get(tasksKey(pid)))
+  const rawTasks = toTasks(await $.store.get(tasksKey(pid)))
+  const now = await safeNow($)
+  const tasks = now === undefined ? rawTasks : pruneStaleTasks(rawTasks, now)
   const threshold = toPercent(await $.store.get(THRESHOLD_KEY), USAGE_THRESHOLD)
   await update($, pinsAtom, () => pins)
   await update($, tasksAtom, () => tasks)
@@ -310,7 +321,9 @@ const toggle = async ($: EngineInterface, id: string): Promise<void> => {
     const pid = await pidOf($)
     const next = toggleTask(toTasks(await $.store.get(tasksKey(pid))), id)
     await $.store.set(tasksKey(pid), next)
-    await update($, tasksAtom, () => next)
+    // store는 토글 결과 그대로 쓰고(정리는 M4 저장이 한다), 공유 state에는 오래된 미완료가 다시 들어오지 않게 정리해 넣는다.
+    const now = await safeNow($)
+    await update($, tasksAtom, () => (now === undefined ? next : pruneStaleTasks(next, now)))
   })
   taskWriteQueue = run.catch(() => undefined)
   await run

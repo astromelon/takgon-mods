@@ -80,7 +80,7 @@ C:\dev\takgon-mods\                 # 프로젝트 저장소 밖에 둔다
 # 공통
 - 모듈별 on/off 설정을 두고, 기본값은 전부 on이다. 전역 키 `g/core/modules`에 저장하고 `/mods`로 토글한다.
   - 명령 체계 **[수정]**: `/mods` 하나로 통합한다 — `/mods`(목록·상태), `/mods <모듈> on|off`, `/mods lang en|ko`,
-    기능 명령(`/coach`, `/issue`, `/pin`, `/panel`, `/tk-handoff`, `/browse`, `/edit`)은 별도.
+    기능 명령(`/coach`, `/tk-next`, `/issue`, `/pin`, `/panel`, `/tk-handoff`, `/browse`, `/edit`)은 별도.
     `/tk-handoff`는 사용자 스킬 `/handoff`와 이름이 겹쳐 바꿨다.
   - **내장 명령과 이름이 같으면 `$.command.register`가 거부한다.** 각 모듈 완료 시 validate 결과로 등록 성공을 확인하고,
     충돌하면 `tk-` 접두사(`/tk-mods` 등)로 바꾼다.
@@ -137,7 +137,9 @@ C:\dev\takgon-mods\                 # 프로젝트 저장소 밖에 둔다
 - PR 배지: 리뷰 상태와 체크 상태를 표시한다 (M5 `$.state` 읽기).
 - Next-steps: `turn.complete`에서 `$.model.fork`로 다음 작업 후보를 최대 3개 생성해 `$.state`에 저장한다.
   - **비용 제어 [추가]**: 턴에 도구 사용이 있었을 때만, 직전 생성 후 최소 2분 간격. `nothing-to-fork`·`aborted`는 조용히 무시.
-  - 렌더러는 checkbox(기본), issue, pr 중에서 고른다. 선택하면 `$.prompt.submit`으로 제출한다.
+  - 렌더러는 checkbox(기본), issue, pr 중에서 고른다. 선택(텍스트 눌러 제출)하면 `$.prompt.submit`으로 제출하고, **[추가]** 거부·drop되지 않으면 해당 할 일을 완료(`isDone: true`)로 표시해 저장한다.
+  - **[추가]** 만든 지 24시간(`TASK_MAX_AGE_MS`)이 지난 미완료 할 일은 복원(state만 정리, 다음 저장 시 store 반영)·저장(`saveTasks` 큐)·fork 프롬프트 시 정리한다(완료 항목은 유지). M7 인수인계는 정리 후 목록을 그대로 쓰고 `/tk-next`의 영향을 받지 않는다.
+  - **[추가]** 토글: `/tk-next on|off`(전역 `g/m4/next`, 기본 켜짐) — 끄면 Next-steps 생성 fork와 band 할 일 표시를 끈다(PR 배지·코치는 영향 없음). 전역 on/off는 다른 진행 중 세션에는 재시작(또는 `/clear`) 뒤 반영된다.
   - 체크 상태는 `$.store`(`p/{projectId}/m4/tasks`)에 영속화하고, M6 Tasks 탭과 같은 `$.state` 값을 공유한다.
 - Prompt-coach: `prompt.submit`에서 모호한 요청을 판정한다.
   - **건너뛰는 경우 [추가]**: `e.origin`이 사용자 본인이 아님(플러그인·Next-steps 제출 포함 → 루프 방지), 슬래시 명령, 휴리스틱 통과(짧은 확정 요청 등), 다른 모듈이 맥락을 붙일 예정인 프롬프트 **[수정: 실측]**(M7 `/tk-handoff load` 대기·M7 새 대화 자동 첨부 예약, M3 `/edit` 대상 지정, M2 콘솔 에러 첨부 예정 — 대기·지정 상태 기준이며 실제 첨부 여부와 무관).

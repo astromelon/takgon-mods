@@ -3,6 +3,9 @@
  */
 import type { TaskItem } from '../../types'
 
+/** 미완료 할 일을 유지하는 최대 나이(24시간, ms). */
+export const TASK_MAX_AGE_MS = 24 * 60 * 60_000
+
 /** 할 일 렌더러 종류 전체. 모르는 값은 checkbox로 본다. */
 export const TASK_KINDS: readonly TaskItem['kind'][] = ['checkbox', 'issue', 'pr']
 
@@ -30,3 +33,14 @@ export const toTasks = (value: unknown): TaskItem[] =>
 /** `id`의 완료 상태를 뒤집는다. */
 export const toggleTask = (tasks: readonly TaskItem[], id: string): TaskItem[] =>
   tasks.map(one => (one.id === id ? { ...one, isDone: !one.isDone } : one))
+
+/** `id`를 완료 상태로 표시한다. 이미 완료거나 없는 id면 그대로 둔다. */
+export const completeTask = (tasks: readonly TaskItem[], id: string): TaskItem[] =>
+  tasks.map(one => (one.id === id && !one.isDone ? { ...one, isDone: true } : one))
+
+/**
+ * 만든 지 24시간(`TASK_MAX_AGE_MS`)이 지난 미완료 항목만 걸러낸다.
+ * 완료 항목은 나이와 무관하게 유지하고, 원래 순서를 보존한다. `createdAt`이 0인 미완료 항목도 `now > TASK_MAX_AGE_MS`면 정리한다.
+ */
+export const pruneStaleTasks = (tasks: readonly TaskItem[], now: number): TaskItem[] =>
+  tasks.filter(one => one.isDone || now - one.createdAt <= TASK_MAX_AGE_MS)

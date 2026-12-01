@@ -6,7 +6,7 @@ Claude Code용 개인 생산성 mods 플러그인. 모듈 8개를 한 플러그�
 |---|---|---|
 | i18n | – | Spinner·턴 종료 줄 등 내장 UI 일부를 한국어로 표시 |
 | integrations | `/issue` | 현재 브랜치 PR(GitHub, `gh`)·MR(GitLab, `glab`) 상태 폴링, Linear 이슈 검색·연결·상태 변경 |
-| composer | `/coach` | 프롬프트 위 band: PR/MR 배지, 다음 작업 후보, 모호한 요청 다듬기 |
+| composer | `/coach`, `/tk-next` | 프롬프트 위 band: PR/MR 배지, 다음 작업 후보(제출 시 완료·24시간 초과 미완료 정리·`/tk-next on\|off`), 모호한 요청 다듬기 |
 | panel | `/panel`, `/pin` | 작업 패널(핀·할 일·서브에이전트·사용량·인수인계·게이트), 사용량 경고(`/panel threshold`), 게이트 동기화 실패 알림 |
 | handoff | `/tk-handoff` | 컨텍스트 사용률 임계치(기본 75%)에서 인수인계 문서 자동 작성, 새 대화 첫 프롬프트에 자동 첨부(`/tk-handoff auto off`로 끔)·`/tk-handoff load`로 수동 첨부 |
 | browser | `/browse` | Bash 출력의 localhost URL 감지, 스크린샷·콘솔 에러 수집 |
@@ -54,6 +54,7 @@ Claude Code용 개인 생산성 mods 플러그인. 모듈 8개를 한 플러그�
 - `--resume` 등 이미 대화가 오간 세션에는 자동으로 붙이지 않고 `/tk-handoff load` 안내 toast만 1회 띄운다. 설정은 전역 키 `g/m7/auto`에 저장된다.
 - 주의: 업그레이드 직후에도 24시간 이내의 기존 인수인계 문서가 자동 첨부 대상이 된다.
 - 주의: 같은 프로젝트에서 문서가 만들어진 뒤 새로 연 세션이나 `/clear`한 대화에는 붙을 수 있다(그 전에 시작된 대화에는 붙지 않는다).
+- M7 인수인계는 정리 후 목록을 그대로 쓰고 `/tk-next`의 영향을 받지 않는다. 전역 on/off(`/coach`, `/tk-next` 등)는 다른 진행 중 세션에는 재시작(또는 `/clear`) 뒤 반영된다.
 
 ### ai-global-pipeline 연동
 

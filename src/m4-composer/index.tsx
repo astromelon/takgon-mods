@@ -6,7 +6,7 @@ import { globalKey, projectId, projectKey } from '../shared/keys'
 import { t } from '../shared/i18n'
 import { commandsKey, markNotified, refusalReason, registerCause, toCommandMap } from '../shared/settings'
 import { ALL_ON } from '../shared/state'
-import { toTasks, toggleTask } from '../shared/tasks'
+import { completeTask, pruneStaleTasks, toTasks, toggleTask } from '../shared/tasks'
 import { fit } from '../shared/text'
 import {
   buildForkPrompt,
@@ -29,6 +29,7 @@ const modulesAtom = atom({ plugin: 'takgon-mods', key: 'modules' } as const, ALL
 const prAtom = atom({ plugin: 'takgon-mods', key: 'pr' } as const, null)
 const tasksAtom = atom({ plugin: 'takgon-mods', key: 'tasks' } as const, [])
 const coachOnAtom = atom({ plugin: 'takgon-mods', key: 'coachOn' } as const, true)
+const nextOnAtom = atom({ plugin: 'takgon-mods', key: 'nextOn' } as const, true)
 const restoredAtom = atom({ plugin: 'takgon-mods', key: 'restored' } as const, [])
 const handoffPendingAtom = atom({ plugin: 'takgon-mods', key: 'handoffPending' } as const, false)
 const editTargetAtom = atom({ plugin: 'takgon-mods', key: 'editTarget' } as const, null)
@@ -69,6 +70,9 @@ const registerCommand = async ($: EngineInterface, spec: CommandSpec): Promise<v
 /** 코치 on/off 전역 store 키. */
 const COACH_KEY = globalKey('m4', 'coach')
 
+/** Next-steps on/off 전역 store 키. */
+const NEXT_KEY = globalKey('m4', 'next')
+
 /** 코치 판정에 쓰는 작은 모델과 시간 상한. */
 const COACH_MODEL = 'haiku'
 const COACH_TIMEOUT_MS = 4000
@@ -86,12 +90,25 @@ const tasksKey = async ($: EngineInterface): Promise<string> =>
 /** composer 모듈이 켜져 있는지. */
 const isOn = async ($: EngineInterface): Promise<boolean> => (await read($, modulesAtom)).composer
 
-/** store에서 task 목록과 코치 설정을 불러와 state에 둔다. */
+/** 시계를 안전하게 읽는다. 실패하면 undefined(호출부는 정리를 건너뛴다). */
+const safeNow = async ($: EngineInterface): Promise<number | undefined> => {
+  try {
+    return await $.clock.now()
+  } catch {
+    return undefined
+  }
+}
+
+/** store에서 Next-steps·코치 설정과 task 목록을 불러와 state에 둔다(store에는 쓰지 않는다). */
 const restore = async ($: EngineInterface): Promise<void> => {
-  const tasks = toTasks(await $.store.get(await tasksKey($)))
   const coach = await $.store.get(COACH_KEY)
-  await update($, tasksAtom, () => tasks)
+  const next = await $.store.get(NEXT_KEY)
   await update($, coachOnAtom, () => coach !== false)
+  await update($, nextOnAtom, () => next !== false)
+  const rawTasks = toTasks(await $.store.get(await tasksKey($)))
+  const now = await safeNow($)
+  const tasks = now === undefined ? rawTasks : pruneStaleTasks(rawTasks, now)
+  await update($, tasksAtom, () => tasks)
 }
 
 /**
@@ -118,11 +135,14 @@ const ensureRestored = async ($: EngineInterface): Promise<void> => {
 /** 같은 프로세스 안에서 task store 읽기-수정-쓰기가 겹쳐 쓰기를 덮어쓰지 않게 직렬화한다. */
 let taskWriteQueue: Promise<void> = Promise.resolve()
 
-/** task 목록을 store 기준으로 갱신해 state와 store에 함께 쓴다. */
+/** task 목록을 store 기준으로(24시간 초과 미완료 정리 뒤) 갱신해 state와 store에 함께 쓴다. */
 const saveTasks = async ($: EngineInterface, fn: (tasks: TaskItem[]) => TaskItem[]): Promise<void> => {
   const run = taskWriteQueue.then(async () => {
     const key = await tasksKey($)
-    const next = fn(toTasks(await $.store.get(key)))
+    const stored = toTasks(await $.store.get(key))
+    const now = await safeNow($)
+    const base = now === undefined ? stored : pruneStaleTasks(stored, now)
+    const next = fn(base)
     await $.store.set(key, next)
     await update($, tasksAtom, () => next)
   })
@@ -135,9 +155,17 @@ const onToggle = async ($: EngineInterface, id: string): Promise<void> => {
   await saveTasks($, tasks => toggleTask(tasks, id))
 }
 
-/** task 텍스트를 플러그인 메시지로 제출한다(asUser 없음: 모델은 "takgon-mods 플러그인이 보낸 메시지"로 읽는다). */
-const onSubmitTask = async ($: EngineInterface, text: string): Promise<void> => {
-  await $.prompt.submit({ text })
+/** task 텍스트를 플러그인 메시지로 제출하고(asUser 없음), drop되지 않으면 완료로 표시한다. */
+const onSubmitTask = async ($: EngineInterface, id: string, text: string): Promise<void> => {
+  const result = await $.prompt.submit({ text })
+  if (typeof result === 'object' && result !== null && 'drop' in result && result.drop !== undefined) {
+    return
+  }
+  try {
+    await saveTasks($, tasks => completeTask(tasks, id))
+  } catch {
+    // 제출 뒤 완료 기록 실패는 삼킨다.
+  }
 }
 
 /** 이번 턴에 도구를 썼고 간격이 지났으면 fork로 다음 작업 후보를 만든다. 실패는 조용히 무시한다. */
@@ -151,13 +179,15 @@ const suggestNextSteps = async (
     return lastAt
   }
   const lang = await read($, langAtom)
-  const reply = await $.model.fork({ prompt: buildForkPrompt(lang, await read($, tasksAtom)) })
+  const existing = pruneStaleTasks(await read($, tasksAtom), now)
+  const reply = await $.model.fork({ prompt: buildForkPrompt(lang, existing) })
   if (!reply.isAnswered) {
     // nothing-to-fork는 요청이 없었으니 간격도 소모하지 않는다.
     return reply.reason === 'nothing-to-fork' ? lastAt : now
   }
   const steps = parseNextSteps(reply.text)
-  if (steps.length > 0) {
+  // fork 도중 `/tk-next off`가 되면 결과를 버린다.
+  if (steps.length > 0 && (await read($, nextOnAtom))) {
     await saveTasks($, tasks => mergeTasks(tasks, steps, now))
   }
   return now
@@ -259,6 +289,11 @@ export const registerComposer = (on: On): void => {
         description: tr(lang, 'coach.description'),
         argumentHint: '[on|off]',
       })
+      await registerCommand($, {
+        name: 'tk-next',
+        description: tr(lang, 'next.description'),
+        argumentHint: '[on|off]',
+      })
     } catch {
       // 초기화 실패가 같은 플러그인의 뒤쪽 session.start 훅을 막지 않게 한다.
     }
@@ -270,7 +305,7 @@ export const registerComposer = (on: On): void => {
     const result = await next(e)
     const now = await $.clock.now()
     const isForking = forkStartedAt !== undefined && now - forkStartedAt < FORK_STUCK_MS
-    if (e.agentId === undefined && !isForking && (await isOn($))) {
+    if (e.agentId === undefined && !isForking && (await isOn($)) && (await read($, nextOnAtom))) {
       // fork는 시간 상한을 줄 수 없어 턴 마무리를 붙잡지 않도록 타이머로 떼어 낸다. 한 번에 하나만 돈다.
       const startedAt = now
       forkStartedAt = startedAt
@@ -313,12 +348,30 @@ export const registerComposer = (on: On): void => {
     return { text: tr(lang, 'coach.state', { state: tr(lang, isCoachOn ? 'coach.on' : 'coach.off') }) }
   })
 
+  on('command.run', { command: 'tk-next' }, async ($, e) => {
+    await ensureRestored($)
+    const lang = await read($, langAtom)
+    if (!(await isOn($))) {
+      return { text: tr(lang, 'coach.moduleOff') }
+    }
+    const action = parseCoachArgs(e.args)
+    if (action.kind === 'usage') {
+      return { text: tr(lang, 'next.usage') }
+    }
+    if (action.kind === 'set') {
+      await $.store.set(NEXT_KEY, action.isOn)
+      await update($, nextOnAtom, () => action.isOn)
+    }
+    const isNextOn = action.kind === 'set' ? action.isOn : await read($, nextOnAtom)
+    return { text: tr(lang, 'next.state', { state: tr(lang, isNextOn ? 'coach.on' : 'coach.off') }) }
+  })
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey || !(await isOn($))) {
       return next(e)
     }
     const pr = await read($, prAtom)
-    const tasks = openTasks(await read($, tasksAtom))
+    const tasks = (await read($, nextOnAtom)) ? openTasks(await read($, tasksAtom)) : []
     if (pr === null && tasks.length === 0) {
       return next(e)
     }
@@ -347,7 +400,7 @@ export const registerComposer = (on: On): void => {
                   onPress={() => onToggle($, one.id)}
                 />
               ) : null}
-              <Button key={`task-${one.id}`} plain label={label} onPress={() => onSubmitTask($, one.text)} />
+              <Button key={`task-${one.id}`} plain label={label} onPress={() => onSubmitTask($, one.id, one.text)} />
             </Box>
           )
         })}

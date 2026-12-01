@@ -5,7 +5,7 @@ import { fnv1a } from '../src/shared/hash'
 import { t } from '../src/shared/i18n'
 import { globalKey, projectId, projectKey } from '../src/shared/keys'
 import { parseModsArgs, parsePercent, refusalReason, toPercent } from '../src/shared/settings'
-import { toTasks, toggleTask } from '../src/shared/tasks'
+import { TASK_MAX_AGE_MS, completeTask, pruneStaleTasks, toTasks, toggleTask } from '../src/shared/tasks'
 import { fit, isWide } from '../src/shared/text'
 
 /** 훅 테스트 시간 제한. 킷 기본 5초는 외부 부하가 겹치면 넘길 수 있다(스위트 3개 동시 실행에서 최대 6.7초 실측). 훅 예산 10초보다 길어, 멈춘 훅은 10초에 건너뛰어진 뒤 단언에서 걸린다. */
@@ -195,6 +195,34 @@ describe('tasks', () => {
     expect(toTasks('nope')).toEqual([])
     expect(toggleTask(loose, 'a')[0]?.isDone).toBe(true)
     expect(loose[0]?.isDone).toBe(false)
+  })
+
+  test('pruneStaleTasks: 24시간 초과 미완료만 빼고(경계 포함·완료·순서 유지), createdAt 0도 정리한다', () => {
+    const now = 2 * TASK_MAX_AGE_MS
+    const tasks = [
+      { id: 'zero', text: 't0', kind: 'checkbox' as const, isDone: false, createdAt: 0 },
+      { id: 'stale', text: 't1', kind: 'issue' as const, isDone: false, createdAt: now - TASK_MAX_AGE_MS - 1 },
+      { id: 'doneOld', text: 't2', kind: 'checkbox' as const, isDone: true, createdAt: 0 },
+      { id: 'exact', text: 't3', kind: 'pr' as const, isDone: false, createdAt: now - TASK_MAX_AGE_MS },
+      { id: 'fresh', text: 't4', kind: 'checkbox' as const, isDone: false, createdAt: now - 1000 },
+    ]
+
+    expect(pruneStaleTasks(tasks, now).map(one => one.id)).toEqual(['doneOld', 'exact', 'fresh'])
+    // now가 24시간 이하이면 createdAt 0도 유지한다.
+    expect(pruneStaleTasks([tasks[0]!], TASK_MAX_AGE_MS).map(one => one.id)).toEqual(['zero'])
+    expect(pruneStaleTasks([tasks[0]!], TASK_MAX_AGE_MS + 1)).toEqual([])
+  })
+
+  test('completeTask: 해당 id만 완료로 바꾸고 이미 완료·없는 id는 그대로 둔다', () => {
+    const tasks = [
+      { id: 'a', text: 'x', kind: 'checkbox' as const, isDone: false, createdAt: 1 },
+      { id: 'b', text: 'y', kind: 'pr' as const, isDone: true, createdAt: 2 },
+    ]
+    const completed = completeTask(tasks, 'a')
+    expect(completed[0]?.isDone).toBe(true)
+    expect(tasks[0]?.isDone).toBe(false)
+    expect(completeTask(tasks, 'b')[1]).toBe(tasks[1])
+    expect(completeTask(tasks, 'missing')).toEqual(tasks)
   })
 })
 

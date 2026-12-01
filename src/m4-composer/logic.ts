@@ -4,7 +4,7 @@
  * `$`를 받지 않는다(엔진은 `$`를 import 경계 너머로 넘기는 것을 거부한다). store·state·ui 호출은 index.tsx에 둔다.
  */
 import type { Lang, PrStatus, TaskItem } from '../../types'
-import { TASK_KINDS } from '../shared/tasks'
+import { TASK_KINDS, pruneStaleTasks } from '../shared/tasks'
 import { tr } from './messages'
 import type { ComposerKey } from './messages'
 
@@ -91,13 +91,14 @@ const normalize = (text: string): string => text.trim().replace(/\s+/g, ' ').toL
 const byPriority = (a: TaskItem, b: TaskItem): number =>
   Number(a.isDone) - Number(b.isDone) || b.createdAt - a.createdAt
 
-/** 새 후보를 기존 목록에 더한다. 같은 text는 빼고, 미완료 우선 최근 20개만 남긴다. */
+/** 새 후보를 기존 목록(24시간 초과 미완료 정리 뒤)에 더한다. 같은 text는 빼고, 미완료 우선 최근 20개만 남긴다. */
 export const mergeTasks = (
   existing: readonly TaskItem[],
   steps: readonly NextStep[],
   now: number,
 ): TaskItem[] => {
-  const seen = new Set(existing.map(one => normalize(one.text)))
+  const fresh = pruneStaleTasks(existing, now)
+  const seen = new Set(fresh.map(one => normalize(one.text)))
   const added: TaskItem[] = []
   steps.forEach((step, index) => {
     const key = normalize(step.text)
@@ -108,7 +109,7 @@ export const mergeTasks = (
     const id = `${now.toString(36)}-${index}`
     added.push({ id, text: step.text, kind: step.kind, isDone: false, createdAt: now })
   })
-  return [...added, ...existing].sort(byPriority).slice(0, MAX_TASKS)
+  return [...added, ...fresh].sort(byPriority).slice(0, MAX_TASKS)
 }
 
 /** band에 그릴 미완료 task(최근 순 최대 3개). */

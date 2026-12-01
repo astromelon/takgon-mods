@@ -98,7 +98,7 @@ export const refusalReason = (error: unknown): string => {
 /** 모듈이 등록하는 명령 이름. `/mods` 목록에서 모듈 줄 옆에 등록 결과를 보여 줄 때 쓴다. */
 export const MODULE_COMMANDS: Readonly<Partial<Record<ModuleId, readonly string[]>>> = {
   integrations: ['issue'],
-  composer: ['coach'],
+  composer: ['coach', 'tk-next'],
   panel: ['panel', 'pin'],
   handoff: ['tk-handoff'],
   browser: ['browse'],

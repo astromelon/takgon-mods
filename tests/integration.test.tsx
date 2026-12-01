@@ -96,7 +96,7 @@ describe('모듈 초기화 격리', () => {
     await clock.settle()
 
     expect(world.attempts).toContain('tk-handoff')
-    for (const name of ['mods', 'coach', 'panel', 'pin', 'issue', 'browse', 'edit']) {
+    for (const name of ['mods', 'coach', 'tk-next', 'panel', 'pin', 'issue', 'browse', 'edit']) {
       expect(world.listed).toContain(name)
     }
   })
@@ -139,7 +139,7 @@ describe('모듈 초기화 격리', () => {
     await $.session.start(START)
     await clock.settle()
 
-    for (const name of ['mods', 'coach', 'panel', 'pin', 'issue', 'browse', 'edit', 'tk-handoff']) {
+    for (const name of ['mods', 'coach', 'tk-next', 'panel', 'pin', 'issue', 'browse', 'edit', 'tk-handoff']) {
       expect(world.listed).toContain(name)
     }
   })

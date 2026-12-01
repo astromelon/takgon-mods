@@ -155,6 +155,8 @@ declare module 'claude-code' {
       // M4 composer (tasks는 M6와 공유)
       tasks: TaskItem[]
       coachOn: boolean
+      /** Next-steps 켜짐(`g/m4/next` 미러). */
+      nextOn: boolean
 
       // M6 panel
       panelTab: PanelTab

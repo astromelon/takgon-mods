@@ -3,7 +3,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 
 import type { TaskItem } from '../types'
 import { projectId, projectKey } from '../src/shared/keys'
-import { toTasks, toggleTask } from '../src/shared/tasks'
+import { TASK_MAX_AGE_MS, toTasks, toggleTask } from '../src/shared/tasks'
 import { fit } from '../src/shared/text'
 import {
   formatPrBadge,
@@ -65,6 +65,17 @@ describe('composer 순수 로직', () => {
     expect(capped).toHaveLength(20)
     expect(capped[0]?.text).toBe('fresh')
     expect(capped[1]?.text).toBe('done 24')
+
+    const now = 2 * TASK_MAX_AGE_MS
+    const withStale = [
+      task('oldOpen', '다시 제안', false, now - TASK_MAX_AGE_MS - 1),
+      task('oldDone', '유지 완료', true, 1),
+    ]
+    const afterPrune = mergeTasks(withStale, [{ text: '다시 제안', kind: 'checkbox' }], now)
+    expect(afterPrune.map(t => [t.text, t.createdAt])).toEqual([
+      ['다시 제안', now],
+      ['유지 완료', 1],
+    ])
   })
 
   test('store 값 검증·토글·폭 맞춤', () => {
@@ -172,14 +183,17 @@ const engine = (
   store: Record<string, unknown> = {},
   isForkOk = true,
   sets?: { key: string; value: unknown }[],
+  dropReason?: string,
+  beforeFork?: () => Promise<void>,
 ): World => {
   const world: World = { submitted: [], forks: [], completes: 0, asks: [], messages: [] }
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('session.root', () => ({ value: 'C:/proj' }))
   on('session.messages', () => ({ value: world.messages }))
   on('command.register', ($, e) => ({ value: { command: e.name } }))
-  on('model.fork', ($, e) => {
+  on('model.fork', async ($, e) => {
     world.forks.push(e.prompt)
+    await beforeFork?.()
     if (!isForkOk) {
       return { value: { isAnswered: false, reason: 'nothing-to-fork' } }
     }
@@ -188,6 +202,9 @@ const engine = (
   })
   on('turn.complete', ($, e) => ({ text: e.answer }))
   on('prompt.submit', ($, e) => {
+    if (dropReason !== undefined) {
+      return { drop: dropReason }
+    }
     world.submitted.push({
       text: e.text,
       origin: e.origin.kind,
@@ -268,6 +285,7 @@ const textOf = (node: unknown): string => {
 describe('AbovePrompt band', () => {
   test('표시할 것이 없거나 설문 중이면 엔진 band를 그린다', HOOK_TIMEOUT, async ($, on) => {
     engine(on, { [TASKS_KEY]: [{ id: 'a', text: '할 일', kind: 'checkbox', isDone: false, createdAt: 1 }] })
+    mock.clock(on, { now: 1000 })
     await $.session.start(START)
     for (const surface of SURFACES) {
       const survey = await $.ui.mount({
@@ -279,6 +297,7 @@ describe('AbovePrompt band', () => {
 
   test('비어 있으면 next', HOOK_TIMEOUT, async ($, on) => {
     engine(on)
+    mock.clock(on, { now: 1000 })
     await $.session.start(START)
     for (const surface of SURFACES) {
       const ui = await $.ui.mount({ plugin: 'takgon-mods', surface, component: 'AbovePrompt', props: BAND })
@@ -288,6 +307,7 @@ describe('AbovePrompt band', () => {
 
   test('PR 배지를 표시한다', HOOK_TIMEOUT, async ($, on) => {
     engine(on)
+    mock.clock(on, { now: 1000 })
     // M5가 채우는 pr state를 엔진 자리에서 답한다.
     const pr = { number: 12, url: 'u', reviewDecision: 'APPROVED', checks: 'failure' }
     // 세션 시작 뒤 읽기에만 답한다. 시작 중에도 답하면 M5의 `update(pr)`가 매번 "다른 쓰기가 끼었다"로 보고 재시도 상한에서
@@ -306,9 +326,11 @@ describe('AbovePrompt band', () => {
     }
   })
 
-  test('미완료 최대 3개를 그리고, 텍스트는 제출·체크는 토글 후 저장한다', HOOK_TIMEOUT, async ($, on) => {
+  test('미완료 최대 3개를 그리고, 텍스트 제출은 완료 처리·체크는 토글 후 저장한다', HOOK_TIMEOUT, async ($, on) => {
+    const sets: { key: string; value: unknown }[] = []
     const stored = [1, 2, 3, 4].map(i => ({ id: `t${i}`, text: `작업 ${i}`, kind: 'checkbox', isDone: false, createdAt: i }))
-    const world = engine(on, { [TASKS_KEY]: stored })
+    const world = engine(on, { [TASKS_KEY]: stored }, true, sets)
+    mock.clock(on, { now: 1000 })
     await $.session.start(START)
     for (const surface of SURFACES) {
       const ui = await $.ui.mount({ plugin: 'takgon-mods', surface, component: 'AbovePrompt', props: BAND })
@@ -320,16 +342,66 @@ describe('AbovePrompt band', () => {
     const ui = await $.ui.mount({ plugin: 'takgon-mods', surface: 'terminal', component: 'AbovePrompt', props: BAND })
     await ui.press({ key: 'task-t2' })
     expect(world.submitted).toEqual([{ text: '작업 2', origin: 'plugin', asUser: undefined }])
+    const afterSubmit = sets.filter(one => one.key === TASKS_KEY).at(-1)?.value as TaskItem[] | undefined
+    expect(afterSubmit?.find(one => one.id === 't2')?.isDone).toBe(true)
+    expect(await ui.find({ key: 'task-t2' })).toBeUndefined()
 
     await ui.press({ key: 'check-t4' })
     expect(await ui.find({ key: 'task-t4' })).toBeUndefined()
     expect(await ui.find({ key: 'task-t1' })).toBeDefined()
   })
 
+  test('할 일 텍스트 제출 결과가 drop이면 완료 처리하지 않는다', HOOK_TIMEOUT, async ($, on) => {
+    const sets: { key: string; value: unknown }[] = []
+    const stored = [task('t1', '제출할 작업', false, 1)]
+    engine(on, { [TASKS_KEY]: stored }, true, sets, 'blocked')
+    mock.clock(on, { now: 1000 })
+    await $.session.start(START)
+
+    const ui = await $.ui.mount({ plugin: 'takgon-mods', surface: 'terminal', component: 'AbovePrompt', props: BAND })
+    await ui.press({ key: 'task-t1' })
+    expect(sets.filter(one => one.key === TASKS_KEY)).toHaveLength(0)
+    expect(await ui.find({ key: 'task-t1' })).toBeDefined()
+  })
+
+  test('시계 mock이 없어도(safeNow 폴백) 복원에 실패하지 않고 할 일을 그대로 복원한다', HOOK_TIMEOUT, async ($, on) => {
+    engine(on, { [TASKS_KEY]: [task('old', '시계 없이 남은 할 일', false, 1)] })
+    await $.session.start(START)
+    const ui = await $.ui.mount({ plugin: 'takgon-mods', surface: 'terminal', component: 'AbovePrompt', props: BAND })
+    expect((await ui.find({ key: 'task-old' }))?.text).toBe('시계 없이 남은 할 일')
+  })
+
+  test('session.start 시 24시간 지난 미완료는 state·band에서만 빠지고, 다음 저장 때 store에서도 빠진다', HOOK_TIMEOUT, async ($, on) => {
+    const now = 2 * TASK_MAX_AGE_MS
+    const sets: { key: string; value: unknown }[] = []
+    const stored = [
+      task('staleOpen', '오래된 미완료', false, now - TASK_MAX_AGE_MS - 1),
+      task('staleDone', '오래된 완료', true, now - TASK_MAX_AGE_MS - 1),
+      task('freshOpen', '최근 미완료', false, now - 1000),
+      task('toggleTarget', '토글 대상', false, now - 500),
+    ]
+    engine(on, { [TASKS_KEY]: stored }, true, sets)
+    mock.clock(on, { now })
+    await $.session.start(START)
+
+    // restore는 store에 쓰지 않는다.
+    expect(sets.filter(one => one.key === TASKS_KEY)).toHaveLength(0)
+
+    const ui = await $.ui.mount({ plugin: 'takgon-mods', surface: 'terminal', component: 'AbovePrompt', props: BAND })
+    expect(await ui.find({ key: 'task-staleOpen' })).toBeUndefined()
+    expect(await ui.find({ key: 'task-freshOpen' })).toBeDefined()
+
+    await ui.press({ key: 'check-toggleTarget' })
+    const saved = sets.filter(one => one.key === TASKS_KEY).at(-1)?.value as TaskItem[] | undefined
+    expect(saved?.map(one => one.id)).toEqual(['staleDone', 'freshOpen', 'toggleTarget'])
+    expect(saved?.find(one => one.id === 'toggleTarget')?.isDone).toBe(true)
+  })
+
   test('할 일 토글 시 다른 세션이 store에 추가한 할 일이 유실되지 않는다', HOOK_TIMEOUT, async ($, on) => {
     const data = new Map<string, unknown>([
       [TASKS_KEY, [task('t1', '기존 일', false, 1)]],
     ])
+    mock.clock(on, { now: 1000 })
     on('session.start', ($, e) => ({ cwd: e.cwd }))
     on('session.root', () => ({ value: 'C:/proj' }))
     on('command.register', ($, e) => ({ value: { command: e.name } }))
@@ -429,6 +501,127 @@ describe('Next-steps', () => {
     await clock.settle()
     const ui = await $.ui.mount({ plugin: 'takgon-mods', surface: 'terminal', component: 'AbovePrompt', props: BAND })
     expect(await ui.find({ text: 'engine-band' })).toBeDefined()
+  })
+
+  test('장기 세션에서 fork 프롬프트에는 24시간 지난 미완료 항목이 들어가지 않는다', HOOK_TIMEOUT, async ($, on) => {
+    const t0 = 1_000_000
+    const world = engine(on, {
+      [TASKS_KEY]: [
+        task('old', '오래된 항목', false, t0),
+        task('recent', '최근 항목', false, t0 + 100_000),
+      ],
+    })
+    const clock = mock.clock(on, { now: t0 })
+    await $.session.start(START)
+
+    await clock.advance(TASK_MAX_AGE_MS + 1)
+    world.messages = TOOL_TURN
+    await $.turn.complete(TURN)
+    await clock.settle()
+
+    expect(world.forks).toHaveLength(1)
+    expect(world.forks[0]).not.toContain('오래된 항목')
+    expect(world.forks[0]).toContain('최근 항목')
+  })
+
+  test('/tk-next off면 fork와 band 할 일을 끄고(PR 배지는 유지), on이면 복귀하며 잘못된 인자는 usage', HOOK_TIMEOUT, async ($, on) => {
+    const sets: { key: string; value: unknown }[] = []
+    const t0 = 1_000_000
+    const world = engine(on, { [TASKS_KEY]: [task('t1', '할 일 1', false, t0)] }, true, sets)
+    const clock = mock.clock(on, { now: t0 })
+    const pr = { number: 7, url: 'u', reviewDecision: 'APPROVED', checks: 'success' }
+    let isStarted = false
+    on('state.get', ($, e, next) => (isStarted && e.key === 'pr' ? { value: { value: pr, version: 1 } } : next(e)))
+    await $.session.start(START)
+    isStarted = true
+
+    expect((await $.command.run({ command: 'tk-next', args: '', ...RUN })).text).toBe('다음 작업 후보: 켜짐')
+    expect((await $.command.run({ command: 'tk-next', args: 'maybe', ...RUN })).text).toContain('/tk-next')
+
+    const off = await $.command.run({ command: 'tk-next', args: 'off', ...RUN })
+    expect(off.text).toBe('다음 작업 후보: 꺼짐')
+    expect(sets.filter(one => one.key === 'g/m4/next')).toEqual([{ key: 'g/m4/next', value: false }])
+
+    // 도구 턴이 끝나도 fork하지 않는다.
+    world.messages = TOOL_TURN
+    await $.turn.complete(TURN)
+    await clock.settle()
+    expect(world.forks).toHaveLength(0)
+
+    // band에 할 일은 숨기고 PR 배지는 유지한다.
+    const uiOff = await $.ui.mount({ plugin: 'takgon-mods', surface: 'terminal', component: 'AbovePrompt', props: BAND })
+    expect((await uiOff.find({ key: 'pr-badge' }))?.text).toContain('PR #7')
+    expect(await uiOff.find({ key: 'task-t1' })).toBeUndefined()
+    await uiOff.unmount()
+
+    // PR 배지도 없으면 next(engine-band)를 그린다.
+    isStarted = false
+    const uiEmpty = await $.ui.mount({ plugin: 'takgon-mods', surface: 'terminal', component: 'AbovePrompt', props: BAND })
+    expect(await uiEmpty.find({ text: 'engine-band' })).toBeDefined()
+    await uiEmpty.unmount()
+    isStarted = true
+
+    // /tk-next on이면 할 일 표시와 fork가 복귀한다.
+    const back = await $.command.run({ command: 'tk-next', args: 'on', ...RUN })
+    expect(back.text).toBe('다음 작업 후보: 켜짐')
+    expect(sets.filter(one => one.key === 'g/m4/next').at(-1)).toEqual({ key: 'g/m4/next', value: true })
+
+    const uiOn = await $.ui.mount({ plugin: 'takgon-mods', surface: 'terminal', component: 'AbovePrompt', props: BAND })
+    expect(await uiOn.find({ key: 'task-t1' })).toBeDefined()
+    await uiOn.unmount()
+
+    await $.turn.complete(TURN)
+    await clock.settle()
+    expect(world.forks).toHaveLength(1)
+
+    // composer 모듈이 꺼져 있으면 moduleOff 안내를 반환한다.
+    await $.command.run({ command: 'mods', args: 'composer off', ...RUN })
+    expect((await $.command.run({ command: 'tk-next', args: '', ...RUN })).text).toContain('꺼져')
+  })
+
+  test('store에 /tk-next off가 있으면 시작 시 band 할 일과 fork가 꺼진 채 복원된다', HOOK_TIMEOUT, async ($, on) => {
+    const t0 = 1_000_000
+    const world = engine(on, { 'g/m4/next': false, [TASKS_KEY]: [task('t1', '할 일 1', false, t0)] })
+    const clock = mock.clock(on, { now: t0 })
+    await $.session.start(START)
+
+    const ui = await $.ui.mount({ plugin: 'takgon-mods', surface: 'terminal', component: 'AbovePrompt', props: BAND })
+    expect(await ui.find({ key: 'task-t1' })).toBeUndefined()
+    await ui.unmount()
+
+    world.messages = TOOL_TURN
+    await $.turn.complete(TURN)
+    await clock.settle()
+    expect(world.forks).toHaveLength(0)
+  })
+
+  test('fork 도중 /tk-next off가 되면 fork 결과를 저장하지 않는다', HOOK_TIMEOUT, async ($, on) => {
+    const sets: { key: string; value: unknown }[] = []
+    // fork를 붙잡아 둔 채 테스트 본문에서 /tk-next off를 실행해, 진행 중 fork와 끄기가 겹친 상황을 만든다.
+    let markStarted = (): void => undefined
+    const started = new Promise<void>(resolve => {
+      markStarted = resolve
+    })
+    let release = (): void => undefined
+    const gate = new Promise<void>(resolve => {
+      release = resolve
+    })
+    const world = engine(on, {}, true, sets, undefined, async () => {
+      markStarted()
+      await gate
+    })
+    const clock = mock.clock(on, { now: 1_000_000 })
+    await $.session.start(START)
+
+    world.messages = TOOL_TURN
+    await $.turn.complete(TURN)
+    const settled = clock.settle()
+    await started
+    await $.command.run({ command: 'tk-next', args: 'off', ...RUN })
+    release()
+    await settled
+    expect(world.forks).toHaveLength(1)
+    expect(sets.filter(one => one.key === TASKS_KEY)).toHaveLength(0)
   })
 })
 
