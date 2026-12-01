@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.4.19] - 2026-12-02
+
 ### Added
 - M4: Next-steps 생성 fork와 band 할 일 표시를 켜고 끄는 `/tk-next [on|off]` 명령을 추가했다(전역 `g/m4/next`, 기본 켜짐; PR 배지·코치·M7 인수인계는 영향 없음).
 
